@@ -14,13 +14,22 @@ class PolicyConfig(BaseModel):
     state_dim: int = Field(default=4, gt=0, description="状态空间维度")
     action_dim: int = Field(default=2, gt=0, description="动作空间维度")
     hidden_dim: int = Field(default=128, gt=0, description="隐藏层神经元数量")
+    lr: float = Field(default=2e-4, gt=0, description="策略网络的学习率")
+
+# 定义价值函数网络配置  
+class ValueConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    state_dim: int = Field(default=4, gt=0, description='状态空间维度')
+    hidden_dim: int = Field(default=128, gt=0, description='隐藏层神经元数量')
+    lr: float = Field(default=5e-4, gt=0, description='价值网络的学习率')
 
 # agent配置
 class AgentConfig(BaseModel):
     gamma: float = Field(default=0.98, gt=0, lt=1, description="折扣因子")
-    lr : float = Field(default=2e-4, gt=0, description="学习率")
     action_size : int = Field(default=2, gt=0, description="动作空间维度")
     policy : PolicyConfig = Field(default_factory=PolicyConfig, description="策略网络配置")
+    value : ValueConfig = Field(default_factory=ValueConfig, description="价值网络配置")
 
 # 定义策略网络
 class PolicyNet(nn.Module):
@@ -40,7 +49,28 @@ class PolicyNet(nn.Module):
     def forward(self, x) -> torch.Tensor:
         x = F.relu(self.l1(x))
         x = self.l2(x)
-        return F.softmax(x, dim=-1) # 输出动作概率分布
+        return F.softmax(x, dim=-1) # 输出动作概率分布 []
+
+# 定义价值函数网络
+class ValueNet(nn.Module):
+    def __init__(self, cfg: ValueConfig):
+        super().__init__()
+
+        # 兼容字典入参并执行严格格式校验
+        if isinstance(cfg, dict):
+            cfg = ValueConfig.model_validate(cfg)   
+        if not isinstance(cfg, ValueConfig):
+            raise TypeError(f"cfg 必须是 ValueConfig 类型，实际收到: {type(cfg).__name__}")
+
+        self.cfg = cfg
+        self.l1 = nn.Linear(cfg.state_dim, cfg.hidden_dim)
+        self.l2 = nn.Linear(cfg.hidden_dim, 1)
+
+    def forward(self, x) -> torch.Tensor:
+        x = F.relu(self.l1(x))
+        x = self.l2(x)
+        return x    
+
 
 class Agent:
     def __init__(self, cfg: AgentConfig):
@@ -52,50 +82,60 @@ class Agent:
         self.cfg = cfg
         #实例化策略网络和优化器
         self.policy_net = PolicyNet(cfg.policy)
-        self.optimizer = optim.Adam(self.policy_net.parameters(), lr=cfg.lr)    
+        self.value_net = ValueNet(cfg.value)
+        self.optimizer_pi = optim.Adam(self.policy_net.parameters(), lr=cfg.policy.lr)
+        self.optimizer_v = optim.Adam(self.value_net.parameters(), lr=cfg.value.lr)
 
-    def get_action(self, state) -> tuple[int, torch.Tensor]:
+    def get_action(self, state) -> tuple[int, torch.Tensor]:# 输入状态，输出（动作，对应的概率）
         probs = self.policy_net(torch.tensor(state).unsqueeze(0)).squeeze(0) # 将状态转换为张量并添加批次维度
         m = Categorical(probs) # 创建一个类别分布对象
-        action = m.sample() # 从分布中采样动作  
+        action = m.sample().item() # 从分布中采样动作  
 
-        return action.item(), probs # (采样的动作, [想左推的概率，想右推的概率])
+        return action, probs # (采样的动作, [想左推的概率，想右推的概率])
 
-    def roll_out(self, env) -> tuple[list, list, list]:
+    def roll_out(self, env) -> tuple[list, list, list, list, list]:
         '''采集轨迹'''
         state, _ = env.reset()
         done = False
-        state_list, actions_list, rewards_list = [], [], []
+        state_list, actions_list, rewards_list, next_state_list, done_list = [], [], [], [], []
 
         while not done:
             action, _ = self.get_action(state)
             next_state, reward, terminated, truncated, _ = env.step(action)
             done = terminated or truncated
 
-            state_list.append(state)
-            actions_list.append(action)
-            rewards_list.append(reward)
-
+            state_list.append(state) # S_t [S0, S1, ..., S_(T-1)]
+            actions_list.append(action) # A_t   [A0, A1, ..., A_(T-1)]
+            rewards_list.append(reward) # R_t   [R0, R1, ..., R_(T-1)]
+            next_state_list.append(next_state) # S_(t+1)    [S1, S2, ..., ST]
+            done_list.append(terminated) # done_t     #[false, ..., true]
+            
             state = next_state
-        return state_list, actions_list, rewards_list
+        return state_list, actions_list, rewards_list, next_state_list, done_list
 
     def update(self, trajectory):
-        '''策略网络更新'''
-        states, actions, rewards = trajectory
-        # 逆序计算
-        rewards_list = []
-        G = 0
-        for r in reversed(rewards):
-            G = r + self.cfg.gamma * G # gt = r + γ * g(t+1)
-            rewards_list.append(G)
-        rewards_list.reverse() # 反转回正序 
-
+        """整条轨迹的actor-critic更新"""
+        states, actions, rewards, next_states, dones = trajectory
+        # 更新策略网络
         state_tensor = torch.tensor(states) # [num_steps, state_dim]
         actions_tensor = torch.tensor(actions).view(-1, 1) # 将动作张量调整为列向量 [num_steps, 1]  
-        rewards_tensor = torch.tensor(rewards_list).view(-1, 1) # [num_steps, 1]   
+        rewards_tensor = torch.tensor(rewards).view(-1, 1) # [num_steps, 1]   
+        next_states_tensor = torch.tensor(next_states)
+        dones_tensor = torch.tensor(dones, dtype=torch.float32).view(-1, 1)
 
-        log_probs = self.policy_net(state_tensor).gather(1, actions_tensor).clamp(min=1e-8).log() # 计算每个状态对应动作的概率 [num_steps, 1]
-        loss = -(log_probs * rewards_tensor).sum() # 累加损失
+        v = self.value_net(state_tensor)
+        td_target = rewards_tensor + self.cfg.gamma * self.value_net(next_states_tensor) * (1-dones_tensor)
+        loss_v = F.mse_loss(v, td_target.detach())
+
+        action_prob = self.policy_net(state_tensor).gather(1, actions_tensor)
+        loss_pi = - torch.sum((td_target-v).detach() * torch.log(action_prob))
+
+        self.optimizer_pi.zero_grad()
+        self.optimizer_v.zero_grad()
+        loss_v.backward()
+        loss_pi.backward()
+        self.optimizer_v.step()
+        self.optimizer_pi.step()
 
         # loss = 0
         # for s, a in zip(states, actions):
@@ -108,16 +148,15 @@ class Agent:
         # log_probs = torch.log(self.policy_net(states_tensor)).gather(1, actions_tensor) # 计算每个状态对应动作的对数概率[num_steps, 1]
         # loss = -log_probs.sum() * G # 累加损失
 
-        self.optimizer.zero_grad()
-        loss.backward()
-        self.optimizer.step()  
+        # self.optimizer_pi.zero_grad()
+        # loss.backward()
+        # self.optimizer.step()  
 
 
 
 def main():
     # 执行一步动作然后反向传播，观察结果
     env =  gym.make('CartPole-v1')
-    state, _ = env.reset()
     cfg = AgentConfig()
     agent = Agent(cfg)
 
@@ -138,11 +177,11 @@ def main():
         plt.plot(episode_list, return_list)
         plt.xlabel("Episodes")
         plt.ylabel("Returns")
-        plt.title("CartPole-v0")
+        plt.title("CartPole-v1")
         f.savefig(filename, bbox_inches="tight")
         plt.show()
 
-    plot_loss(epoch_list, return_list, "pg-loss.pdf")
+    plot_loss(epoch_list, return_list, "pg-loss(actor-critic).pdf")
 
 
 
