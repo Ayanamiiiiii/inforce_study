@@ -22,7 +22,7 @@ class AgentConfig(BaseModel):
     action_size : int = Field(default=2, gt=0, description="动作空间维度")
     policy : PolicyConfig = Field(default_factory=PolicyConfig, description="策略网络配置")
 
-
+# 定义策略网络
 class PolicyNet(nn.Module):
     def __init__(self,cfg: PolicyConfig):
         super().__init__()
@@ -50,6 +50,7 @@ class Agent:
             raise TypeError(f"cfg 必须是 AgentConfig 类型，实际收到: {type(cfg).__name__}")
         
         self.cfg = cfg
+        #实例化策略网络和优化器
         self.policy_net = PolicyNet(cfg.policy)
         self.optimizer = optim.Adam(self.policy_net.parameters(), lr=cfg.lr)    
 
@@ -82,19 +83,30 @@ class Agent:
         '''策略网络更新'''
         states, actions, rewards = trajectory
         # 逆序计算
+        rewards_list = []
         G = 0
         for r in reversed(rewards):
-            G = r + self.cfg.gamma * G
+            G = r + self.cfg.gamma * G # gt = r + γ * g(t+1)
+            rewards_list.append(G)
+        rewards_list.reverse() # 反转回正序 
+
+        state_tensor = torch.tensor(states) # [num_steps, state_dim]
+        actions_tensor = torch.tensor(actions).view(-1, 1) # 将动作张量调整为列向量 [num_steps, 1]  
+        rewards_tensor = torch.tensor(rewards_list).view(-1, 1) # [num_steps, 1]   
+
+        log_probs = self.policy_net(state_tensor).gather(1, actions_tensor).clamp(min=1e-8).log() # 计算每个状态对应动作的概率 [num_steps, 1]
+        loss = -(log_probs * rewards_tensor).sum() # 累加损失
+
         # loss = 0
         # for s, a in zip(states, actions):
         #     probs = self.policy_net(torch.tensor(s).unsqueeze(0)).squeeze(0) # 将状态转换为张量并添加批次维度
         #     log_prob = torch.log(probs[a]) # 计算动作的对数概率
         #     loss += -log_prob * G # 累加损失
-        '''并行版本'''
-        states_tensor = torch.tensor(states)
-        actions_tensor = torch.tensor(actions).view(-1, 1) # 将动作张量调整为列向量
-        log_probs = torch.log(self.policy_net(states_tensor)).gather(1, actions_tensor) # 计算每个状态对应动作的对数概率
-        loss = -log_probs.sum() * G # 累加损失
+        # '''并行版本'''
+        # states_tensor = torch.tensor(states) # [num_steps, state_dim]
+        # actions_tensor = torch.tensor(actions).view(-1, 1) # 将动作张量调整为列向量 [num_steps, 1]
+        # log_probs = torch.log(self.policy_net(states_tensor)).gather(1, actions_tensor) # 计算每个状态对应动作的对数概率[num_steps, 1]
+        # loss = -log_probs.sum() * G # 累加损失
 
         self.optimizer.zero_grad()
         loss.backward()
