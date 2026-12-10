@@ -22,7 +22,7 @@ class ValueConfig(BaseModel):
 
     state_dim: int = Field(default=4, gt=0, description='状态空间维度')
     hidden_dim: int = Field(default=128, gt=0, description='隐藏层神经元数量')
-    lr: float = Field(default=5e-4, gt=0, description='价值网络的学习率')
+    lr: float = Field(default=5e-3, gt=0, description='价值网络的学习率')
 
 # agent配置
 class AgentConfig(BaseModel):
@@ -33,7 +33,7 @@ class AgentConfig(BaseModel):
 
 # 定义策略网络
 class PolicyNet(nn.Module):
-    def __init__(self,cfg: PolicyConfig):
+    def __init__(self, cfg: PolicyConfig):
         super().__init__()
 
         # 兼容字典入参并执行严格格式校验
@@ -89,7 +89,7 @@ class Agent:
     def get_action(self, state) -> tuple[int, torch.Tensor]:# 输入状态，输出（动作，对应的概率）
         probs = self.policy_net(torch.tensor(state).unsqueeze(0)).squeeze(0) # 将状态转换为张量并添加批次维度
         m = Categorical(probs) # 创建一个类别分布对象
-        action = m.sample().item() # 从分布中采样动作  
+        action = m.sample().item() # 从分布中采样动作  .item()把tensor转为int
 
         return action, probs # (采样的动作, [想左推的概率，想右推的概率])
 
@@ -152,12 +152,13 @@ class Agent:
         # loss.backward()
         # self.optimizer.step()  
 
-
-
 def main():
     # 执行一步动作然后反向传播，观察结果
     env =  gym.make('CartPole-v1')
-    cfg = AgentConfig()
+    cfg = AgentConfig(
+        policy=PolicyConfig(lr=2e-4),
+        value=ValueConfig(lr=5e-3)
+    )
     agent = Agent(cfg)
 
     return_list, epoch_list = [], []
