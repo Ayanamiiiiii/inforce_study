@@ -107,7 +107,7 @@ class Agent:
 
             state_list.append(state) # S_t [S0, S1, ..., S_(T-1)]
             actions_list.append(action) # A_t   [A0, A1, ..., A_(T-1)]
-            action_probs_list.append(probs[action]) # pi(at|st)     [pi(at0|st0) ... pi(at_T-1|st_T-1)] 输出为对应动作的概率
+            action_probs_list.append(probs[action].item()) # pi(at|st)     [pi(at0|st0) ... pi(at_T-1|st_T-1)] 输出为对应动作的概率
             rewards_list.append(reward) # R_t   [R0, R1, ..., R_(T-1)]
             next_state_list.append(next_state) # S_(t+1)    [S1, S2, ..., ST]
             done_list.append(terminated) # done_t     #[false, ..., true]
@@ -135,13 +135,13 @@ class Agent:
             log_old_probs = torch.log(old_probs)
 
         # 更新网络
-        for _ in range(10):
+        for _ in range(15):
             # 新策略采取动作的对数概率
             log_new_probs = torch.log(self.policy_net(states_tensor).gather(1, actions_tensor))
             ratio = torch.exp(log_new_probs-log_old_probs)
 
             sur1 = ratio * gae
-            sur2 = torch.clamp(ratio, 1-self.cfg.derta, 1+self.cfg.derta)
+            sur2 = torch.clamp(ratio, 1-self.cfg.derta, 1+self.cfg.derta) * gae
             pi_loss = torch.mean(-torch.min(sur1,sur2))
 
             v_loss = torch.mean(F.mse_loss(self.value_net(states_tensor), gae+v_t))
@@ -189,7 +189,7 @@ def main():
     agent = Agent(cfg)
 
     return_list, epoch_list = [], []
-    for epoch in range(3000):
+    for epoch in range(2000):
         trajectory = agent.roll_out(env)
         agent.update(trajectory)
         reward_list = trajectory[4]
