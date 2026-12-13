@@ -1,4 +1,3 @@
-import enum
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -137,7 +136,7 @@ def generate_and_print_sample(model, start_text, tokenizer, device):
 
 #=====================================================================================================#
 # 训练主循环
-def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, tokenizer, eval_freq, start_context, device):
+def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, tokenizer, start_context, device, eval_freq, eval_iter=5):
     # 初始化用于跟踪损失和已见token数的列表
     train_losses, val_losses, track_tokens_seen = [], [], []
     tokens_seen = 0
@@ -163,7 +162,7 @@ def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, to
 
             # 评估内容
             if global_step % eval_freq == 0:
-                train_loss, val_loss = model_evaluate(model, train_loader, val_loader, device, eval_iter=5)
+                train_loss, val_loss = model_evaluate(model, train_loader, val_loader, device, eval_iter)
                 train_losses.append(train_loss)
                 val_losses.append(val_loss)
                 track_tokens_seen.append(tokens_seen)
@@ -176,10 +175,136 @@ def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, to
 
     return train_losses, val_losses, track_tokens_seen
 
+def plot_losses(epochs_seen, tokens_seen, train_losses, val_losses):
+    fig, ax1 = plt.subplots()
+
+    # 绘制训练和验证损失随epoch变化的曲线
+    ax1.plot(epochs_seen, train_losses, label="Training loss")
+    ax1.plot(epochs_seen, val_losses, linestyle="-.", label="Validation loss")
+    ax1.set_xlabel("Epochs")
+    ax1.set_ylabel("Loss")
+    ax1.legend(loc="upper right")
+
+    # 创建第二个x轴用于标记已见token数
+    ax2 = ax1.twinx()  # 创建共享同一y轴的第二个x轴
+    # 用于对齐刻度的不可见绘图
+    ax2.plot(tokens_seen, train_losses, alpha=0)
+    ax2.set_xlabel("Tokens seen")
+
+    fig.tight_layout() # 调整布局以留出空间
+    # plt.show()
+
+# 训练
+def main(gpt_config, settings):
+
+    torch.manual_seed(123) #固定随机种子保证实验可复现
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+    # 初始化模型
+    model = GPT_Model(gpt_config)
+    '''在 PyTorch 里model.to(device) 是原地修改的。
+    它直接把模型内部的权重搬到了显存里，并返回 self。所以不需要写 model = model.to(device)。
+    (注意：这跟张量不同，有些张量的 .to() 会生成副本，但 nn.Module 默认是原地修改)。'''
+    model.to(device) #把模型内部的权重搬到了显存里
+
+    # 初始化优化器
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=settings['learning_rate'], weight_decay=settings['weight_decay']
+    )
+
+    with open('祝福.txt', 'r', encoding='utf-8') as f:
+        text_data = f.read()
+
+    '''如果以后遇到了大文本
+    with open('祝福.txt', 'r', encoding='utf-8') as f:
+    textdata = []  # 准备一个空列表装每一行
+    for line in f:
+        textdata.append(line) # 把当前这一行放进去
+        
+    # 最后如果需要变回一整段长字符串，用 join 拼起来
+    final_text = "".join(textdata) 但注意join里面不接受数字 ''.join(str(x) for x in textdata)
+    '''
+#=====================================================================================================#
+    # 设置数据加载器
+    # 训练集/验证集的比例
+    train_ratio = 1.0
+    split_idx = int(train_ratio * len(text_data))
+    # 训练集
+    train_loader = create_dataloader_v1(
+        text_data[:split_idx],
+        max_length=gpt_config['context_length'],
+        batch_size=gpt_config['batch_size'],
+        stride=1,
+        drop_last=True,
+        shuffle=True,
+        num_workers=0
+        )
+
+    val_loader = create_dataloader_v1(
+        text_data[split_idx:],
+        max_length=gpt_config['context_length'],
+        batch_size=gpt_config['batch_size'],
+        stride=1,
+        drop_last=False,
+        shuffle=False,
+        num_workers=0
+        )
+
+#=====================================================================================================#
+    # 训练模型
+    # 初始化分词器
+    tokenizer = ChineseGPT2Tokenizer(PRETRAIN_MODEL_PATH)
+
+    train_losses, val_losses, tokens_seen = train_model_simple(
+        model, 
+        train_loader=train_loader, 
+        val_loader=val_loader, 
+        num_epoch=gpt_config['num_epoch'],
+        optimizer=optimizer,
+        tokenizer=tokenizer,
+        eval_freq=5,
+        eval_iter=1,
+        start_context='旧历的年底毕竟是最像年底，村镇上不必说，就在天空中',
+    )
+    return train_losses, val_losses, tokens_seen
+
+if __name__ == '__main__':
+    # 配置
+    GPT_CONFIG_124M = {
+    "vocab_size": 21128,     # 词表大小
+    "context_length": 256,   # 上下文窗口长度（原版GPT2是1024，这里缩短到256）
+    "emb_dim": 768,         # token嵌入维度
+    "n_heads": 12,           # 多头注意力头数量
+    "n_layers": 12,         # Transformer解码器层数
+    "drop_rate": 0.1,       # Dropout概率
+    "qkv_bias": False       # QKV线性层是否使用偏置（GPT2原版关闭bias）
+}
+
+    OTHER_SETTINGS = {
+    "learning_rate": 5e-4,  # 学习率：0.0005
+    "num_epochs": 1,        # 训练轮数
+    "batch_size": 8,        # 批次大小
+    "weight_decay": 0.1     # 权重衰减（L2正则）
+}
+    # 开始训练
+    train_losses, val_losses, tokens_seen = main(GPT_CONFIG_124M, OTHER_SETTINGS)
+
+    # 训练完成后
+    # 绘制结果
+    epochs_tensor = torch.linspace(
+        0, OTHER_SETTINGS["num_epochs"], len(train_losses))
+    plot_losses(epochs_tensor, tokens_seen, train_losses, val_losses)
+    plt.savefig("loss.pdf")
+    '''
+    torch.linspace(0, 总轮数, len(train_losses))：
+    这是一个“等距生成器”。它在 0 到 num_epochs（比如 10 轮）之间，均匀地生成 len(train_losses) 个数字。
+    '''
+    # 保存并加载模型
+    torch.save(model.state_dict(), "model.pth") #存权重
+    model = GPT_Model(GPT_CONFIG_124M) #造骨头
+    model.load_state_dict(torch.load("model.pth", weights_only=True)) #输入血肉
 
 
-
-    
 
     
 
