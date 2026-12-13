@@ -1,10 +1,42 @@
-# Python-generated files
+# Python 生成的缓存文件
 __pycache__/
-*.py[oc]
+*.py[cod]
 build/
 dist/
 wheels/
 *.egg-info
 
-# Virtual environments
-.venv
+# Python 虚拟环境
+.venv/
+venv/
+
+# 模型权重
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+pytorch_model*.bin
+
+# 模型检查点
+checkpoints/
+checkpoint-*/
+
+# 训练日志
+logs/
+runs/
+wandb/
+
+# GPT-2 训练结果
+/gpt-2/loss.pdf
+
+# Jupyter 缓存
+.ipynb_checkpoints/
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# IDE 配置
+.idea/
+.vscode/
