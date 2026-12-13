@@ -9,13 +9,15 @@ from get_model import GPT_Model
 from gpt_tokenizer import ChineseGPT2Tokenizer
 from get_model import generate
 
-PRETRAIN_MODEL_PATH = Path('./gpt2-chinese-cluecorpussmall')
+
+BASE_DIR = Path(__file__).resolve().parent
+PRETRAIN_MODEL_PATH = BASE_DIR / 'gpt2-chinese-cluecorpussmall'
 
 class GPTDatasetV1(Dataset):
     '''把一整篇长篇小说（长文本），切成一段段固定长度的数据块，
     并让每一块都自动生成“题目（Input）”和“答案（Target）”，
     用来训练 GPT 模型学会“接龙”'''
-    def __init__(self, text, tokenizer, max_lenght, stride):
+    def __init__(self, text, tokenizer, max_length, stride):
         super().__init__()
         # 分词器
         token_ids = tokenizer.encode(text, add_special_tokens=False)
@@ -24,10 +26,10 @@ class GPTDatasetV1(Dataset):
         self.target_ids = []
         # 对整个文本进行分词
         # 使用滑动窗口将文本分割成重叠的、长度为max_length的序列
-        for i in range(0, len(token_ids)-max_lenght, stride):
-            input_chunks = token_ids[i: i+max_lenght]
+        for i in range(0, len(token_ids)-max_length, stride):
+            input_chunks = token_ids[i: i+max_length]
             # 目标和输入错开1个位置
-            target_chunks = token_ids[i+1: i+max_lenght+1]
+            target_chunks = token_ids[i+1: i+max_length+1]
 
             self.input_ids.append(torch.tensor(input_chunks))
             self.target_ids.append(torch.tensor(target_chunks))
@@ -128,7 +130,7 @@ def generate_and_print_sample(model, start_text, tokenizer, device):
     encoded = text_to_tokenid(start_text, tokenizer).to(device)
     # 不需要保留梯度
     with torch.no_grad():
-        token_ids = generate(model, max_new_token=128, idx=encoded, context_size=context_size)
+        token_ids = generate(model, max_new_token=128, temperature=0.8, idx=encoded, context_size=context_size)
         decoded_text = token_id_to_text(token_ids, tokenizer)
         print(decoded_text.replace('\n', '')) #把换行符换成空格
     # 切换到训练模式
@@ -186,7 +188,7 @@ def plot_losses(epochs_seen, tokens_seen, train_losses, val_losses):
     ax1.legend(loc="upper right")
 
     # 创建第二个x轴用于标记已见token数
-    ax2 = ax1.twinx()  # 创建共享同一y轴的第二个x轴
+    ax2 = ax1.twiny()  # 创建共享同一y轴的第二个x轴 twinx()是共享x轴
     # 用于对齐刻度的不可见绘图
     ax2.plot(tokens_seen, train_losses, alpha=0)
     ax2.set_xlabel("Tokens seen")
@@ -205,6 +207,16 @@ def main(gpt_config, settings):
     '''在 PyTorch 里model.to(device) 是原地修改的。
     它直接把模型内部的权重搬到了显存里，并返回 self。所以不需要写 model = model.to(device)。
     (注意：这跟张量不同，有些张量的 .to() 会生成副本，但 nn.Module 默认是原地修改)。'''
+
+    # 检查是否存在之前训练好了的模型
+    # model_path = BASE_DIR / 'model.pth'
+    
+    # if model_path.exists():
+    #     #加载之前训练好的参数（填充血肉）
+    #     model.load_state_dict(
+    #         torch.load(model_path, map_location='cpu', weights_only=True)
+    #     )
+        
     model.to(device) #把模型内部的权重搬到了显存里
 
     # 初始化优化器
@@ -212,10 +224,9 @@ def main(gpt_config, settings):
         model.parameters(), lr=settings['learning_rate'], weight_decay=settings['weight_decay']
     )
 
-    with open('祝福.txt', 'r', encoding='utf-8') as f:
+    with open(BASE_DIR / '祝福.txt', 'r', encoding='utf-8') as f:
         text_data = f.read()
-
-    '''如果以后遇到了大文本
+        '''如果以后遇到了大文本
     with open('祝福.txt', 'r', encoding='utf-8') as f:
     textdata = []  # 准备一个空列表装每一行
     for line in f:
@@ -224,33 +235,32 @@ def main(gpt_config, settings):
     # 最后如果需要变回一整段长字符串，用 join 拼起来
     final_text = "".join(textdata) 但注意join里面不接受数字 ''.join(str(x) for x in textdata)
     '''
-#=====================================================================================================#
+
     # 设置数据加载器
     # 训练集/验证集的比例
-    train_ratio = 1.0
+    train_ratio = 0.9
     split_idx = int(train_ratio * len(text_data))
+
     # 训练集
     train_loader = create_dataloader_v1(
         text_data[:split_idx],
         max_length=gpt_config['context_length'],
-        batch_size=gpt_config['batch_size'],
-        stride=1,
+        batch_size=settings['batch_size'],
+        stride=64,
         drop_last=True,
         shuffle=True,
         num_workers=0
         )
-
+    
     val_loader = create_dataloader_v1(
         text_data[split_idx:],
         max_length=gpt_config['context_length'],
-        batch_size=gpt_config['batch_size'],
-        stride=1,
+        batch_size=settings['batch_size'],
+        stride=128,
         drop_last=False,
         shuffle=False,
         num_workers=0
         )
-
-#=====================================================================================================#
     # 训练模型
     # 初始化分词器
     tokenizer = ChineseGPT2Tokenizer(PRETRAIN_MODEL_PATH)
@@ -259,30 +269,38 @@ def main(gpt_config, settings):
         model, 
         train_loader=train_loader, 
         val_loader=val_loader, 
-        num_epoch=gpt_config['num_epoch'],
+        num_epoch=settings['num_epochs'],
         optimizer=optimizer,
         tokenizer=tokenizer,
         eval_freq=5,
         eval_iter=1,
-        start_context='旧历的年底毕竟是最像年底，村镇上不必说，就在天空中',
+        start_context='旧历的年底毕竟最像年底，村镇上不必说，就在天空中',
+        device=device
     )
+    torch.save(model.state_dict(), BASE_DIR / "model.pth")
+
     return train_losses, val_losses, tokens_seen
+
+#=====================================================================================================#
+
 
 if __name__ == '__main__':
     # 配置
+    tokenizer = ChineseGPT2Tokenizer(PRETRAIN_MODEL_PATH)
+
     GPT_CONFIG_124M = {
-    "vocab_size": 21128,     # 词表大小
-    "context_length": 256,   # 上下文窗口长度（原版GPT2是1024，这里缩短到256）
-    "emb_dim": 768,         # token嵌入维度
-    "n_heads": 12,           # 多头注意力头数量
-    "n_layers": 12,         # Transformer解码器层数
+    "vocab_size": 21135,     # 词表大小 len(tokenizer)
+    "context_length": 128,   # 上下文窗口长度（原版GPT2是1024，这里缩短到256）
+    "emb_dim": 256,         # token嵌入维度
+    "n_heads": 4,           # 多头注意力头数量
+    "n_layers": 4,         # Transformer解码器层数
     "drop_rate": 0.1,       # Dropout概率
     "qkv_bias": False       # QKV线性层是否使用偏置（GPT2原版关闭bias）
 }
 
     OTHER_SETTINGS = {
-    "learning_rate": 5e-4,  # 学习率：0.0005
-    "num_epochs": 1,        # 训练轮数
+    "learning_rate": 3e-4,  # 学习率：0.0003
+    "num_epochs": 30,        # 训练轮数
     "batch_size": 8,        # 批次大小
     "weight_decay": 0.1     # 权重衰减（L2正则）
 }
@@ -294,15 +312,15 @@ if __name__ == '__main__':
     epochs_tensor = torch.linspace(
         0, OTHER_SETTINGS["num_epochs"], len(train_losses))
     plot_losses(epochs_tensor, tokens_seen, train_losses, val_losses)
-    plt.savefig("loss.pdf")
+    plt.savefig(BASE_DIR / "loss.pdf")
     '''
     torch.linspace(0, 总轮数, len(train_losses))：
     这是一个“等距生成器”。它在 0 到 num_epochs（比如 10 轮）之间，均匀地生成 len(train_losses) 个数字。
     '''
-    # 保存并加载模型
-    torch.save(model.state_dict(), "model.pth") #存权重
-    model = GPT_Model(GPT_CONFIG_124M) #造骨头
-    model.load_state_dict(torch.load("model.pth", weights_only=True)) #输入血肉
+    # # 加载模型
+    # model = GPT_Model(GPT_CONFIG_124M) #造骨头
+    # model.load_state_dict(
+    # torch.load(BASE_DIR / "model.pth", weights_only=True)) # 输入血肉
 
 
 

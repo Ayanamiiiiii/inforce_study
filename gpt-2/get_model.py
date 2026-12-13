@@ -85,7 +85,7 @@ class MultiHeadAttention(nn.Module):
         attn_scores.masked_fill_(mask_bool, -torch.inf)
 
         #要除以根号下d
-        attn_weights = torch.softmax(attn_scores/torch.sqrt(self.head_dim), dim=-1)
+        attn_weights = torch.softmax(attn_scores/(self.head_dim**0.5), dim=-1) # torch.tensor()要求传入的是tensor而self.head_dim是一个python整数
         attn_weights = self.dropout(attn_weights)
         context_vec = (attn_weights @ value).transpose(1, 2) # [B, T, H, d]
 
