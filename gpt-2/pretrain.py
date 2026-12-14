@@ -51,9 +51,9 @@ def create_dataloader_v1(text, max_length=256, stride=128, batch_size=8, shuffle
     dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, drop_last=drop_last, num_workers=num_workers)
 
     return dataloader # dataloader是一个可迭代对象,无法通过dataloader[0]取值
-    #在后面得用for input_batch, target_batch in data_loader:
-
-#=====================================================================================================#
+    #在后面得用for input_batch, target_batch in data_loader: [B, T] [B, T]
+    
+    #=====================================================================================================#
 
 def text_to_tokenid(text, tokenizer):# 输入的文本，分词器
     encoded = tokenizer.encode(text, add_special_tokens=False)
@@ -79,45 +79,6 @@ def calc_loss_batch(input_batch, target_batch, model, device):
     loss = F.cross_entropy(logits.flatten(0, 1), target_batch.flatten())
 
     return loss
-
-# 算整个数据集的数据的loss
-def calc_loss_loader(data_loader, model, device, num_batchs=None):
-    #做一个防御
-    if len(data_loader) == 0: # len(data_loader) 返回的是批次
-        return float('nan')
-    elif num_batchs is None:
-        num_batchs = len(data_loader)
-    else:
-        num_batchs = min(len(data_loader), num_batchs)
-    # 在循环中从data_loader中提取input_batch和target_batch
-    '''enumerate 是 Python 里的“自动计数器”。它可以在你遍历一个列表（或数据加载器）时，同时给你提供“当前是第几个”的序号（索引）和“里面的具体内容”。'''
-    # 切换到评估模式（关掉 Dropout，锁定 BatchNorm 等）
-    model.eval() 
-    total_loss = 0
-    # for i, name in enumerate(fruit)：类似这种
-    with torch.no_grad():
-        for i, (input_batchs, target_batchs) in enumerate(data_loader):
-            if i < num_batchs:
-                loss = calc_loss_batch(input_batchs, target_batchs, model, device)
-                total_loss += loss.item() #loss是一个0维张量，需要把他变成普通的python浮点数
-            else:
-                break
-    # 切回训练模式
-    model.train()
-    return total_loss / num_batchs # 求一个平均值
-
-# 大模型训练过程中的“仪表盘”,看loss是欠拟合还是过拟合
-def model_evaluate(model, train_loader, val_loader, device, eval_iter):
-    # 切换到评估模式
-    model.eval()
-    # 不需要保留梯度
-    with torch.no_grad():
-        train_loss = calc_loss_loader(train_loader, model, device, num_batchs=eval_iter)
-        val_loss = calc_loss_loader(val_loader, model, device, num_batchs=eval_iter)
-    # 切换到训练模式
-    model.train()
-    return train_loss, val_loss
-
 #=====================================================================================================#
 
 def generate_and_print_sample(model, start_text, tokenizer, device):
@@ -125,7 +86,7 @@ def generate_and_print_sample(model, start_text, tokenizer, device):
     # 切换到评估模式
     model.eval()
     # 拿到上下文的长度
-    context_size = model.pos_emb.weight.shape[0]
+    context_size = model.pos_emb.weight.shape[0] #这里要去找get_model里面GPT-Model里面的参数
     # 编码
     encoded = text_to_tokenid(start_text, tokenizer).to(device)
     # 不需要保留梯度
@@ -138,11 +99,11 @@ def generate_and_print_sample(model, start_text, tokenizer, device):
 
 #=====================================================================================================#
 # 训练主循环
-def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, tokenizer, start_context, device, eval_freq, eval_iter=5):
+def train_model_simple(model, train_loader, num_epoch, optimizer, tokenizer, start_context, device, eval_freq):
     # 初始化用于跟踪损失和已见token数的列表
-    train_losses, val_losses, track_tokens_seen = [], [], []
+    train_losses, track_tokens_seen = [], []
     tokens_seen = 0
-    #如果你把初始值设为 0，你的第一次评估要等到训练了 50 个 eval_freq 之后才会发生。万一你代码写错了，你得干等好几十分钟才能看到第一行报错日志。
+    #如果你把初始值设为 0，你的第一次评估要等到训练了 50 个 eval_freq 之后才会发生。万一代码写错了，你得干等好几十分钟才能看到第一行报错日志。
     global_step = -1
 
     # 主训练循环
@@ -164,25 +125,24 @@ def train_model_simple(model, train_loader, val_loader, num_epoch, optimizer, to
 
             # 评估内容
             if global_step % eval_freq == 0:
-                train_loss, val_loss = model_evaluate(model, train_loader, val_loader, device, eval_iter)
-                train_losses.append(train_loss)
-                val_losses.append(val_loss)
+                loss_value = loss.item()
+                train_losses.append(loss_value)
                 track_tokens_seen.append(tokens_seen)
                 print(f'Ep {epoch+1} (Step: {global_step: 06d})' #06d 的意思是“将这个数字格式化输出为宽度为 6 的十进制整数，不够 6 位就在左边补 0”
-                      f'Train loss: {train_loss:.3f}, Val loss: {val_loss:.3f}'
+                      f'Train loss: {loss_value:.3f}'
                       )
+
 
         # 每一个epoch后面打印一段样本
         generate_and_print_sample(model, start_context, tokenizer, device)
 
-    return train_losses, val_losses, track_tokens_seen
+    return train_losses, track_tokens_seen
 
-def plot_losses(epochs_seen, tokens_seen, train_losses, val_losses):
+def plot_losses(epochs_seen, tokens_seen, train_losses):
     fig, ax1 = plt.subplots()
 
     # 绘制训练和验证损失随epoch变化的曲线
     ax1.plot(epochs_seen, train_losses, label="Training loss")
-    ax1.plot(epochs_seen, val_losses, linestyle="-.", label="Validation loss")
     ax1.set_xlabel("Epochs")
     ax1.set_ylabel("Loss")
     ax1.legend(loc="upper right")
@@ -208,14 +168,15 @@ def main(gpt_config, settings):
     它直接把模型内部的权重搬到了显存里，并返回 self。所以不需要写 model = model.to(device)。
     (注意：这跟张量不同，有些张量的 .to() 会生成副本，但 nn.Module 默认是原地修改)。'''
 
-    # 检查是否存在之前训练好了的模型
-    # model_path = BASE_DIR / 'model.pth'
+    #检查是否存在之前训练好了的模型
+    model_path = BASE_DIR / 'model_train_only.pth'
+
     
-    # if model_path.exists():
-    #     #加载之前训练好的参数（填充血肉）
-    #     model.load_state_dict(
-    #         torch.load(model_path, map_location='cpu', weights_only=True)
-    #     )
+    if model_path.exists():
+        #加载之前训练好的参数（填充血肉）
+        model.load_state_dict(
+            torch.load(model_path, map_location='cpu', weights_only=True)
+        )
         
     model.to(device) #把模型内部的权重搬到了显存里
 
@@ -237,49 +198,34 @@ def main(gpt_config, settings):
     '''
 
     # 设置数据加载器
-    # 训练集/验证集的比例
-    train_ratio = 0.9
-    split_idx = int(train_ratio * len(text_data))
-
     # 训练集
     train_loader = create_dataloader_v1(
-        text_data[:split_idx],
+        text=text_data,
         max_length=gpt_config['context_length'],
         batch_size=settings['batch_size'],
         stride=64,
-        drop_last=True,
+        drop_last=False,
         shuffle=True,
         num_workers=0
         )
     
-    val_loader = create_dataloader_v1(
-        text_data[split_idx:],
-        max_length=gpt_config['context_length'],
-        batch_size=settings['batch_size'],
-        stride=128,
-        drop_last=False,
-        shuffle=False,
-        num_workers=0
-        )
     # 训练模型
     # 初始化分词器
     tokenizer = ChineseGPT2Tokenizer(PRETRAIN_MODEL_PATH)
 
-    train_losses, val_losses, tokens_seen = train_model_simple(
+    train_losses, tokens_seen = train_model_simple(
         model, 
         train_loader=train_loader, 
-        val_loader=val_loader, 
         num_epoch=settings['num_epochs'],
         optimizer=optimizer,
         tokenizer=tokenizer,
         eval_freq=5,
-        eval_iter=1,
         start_context='旧历的年底毕竟最像年底，村镇上不必说，就在天空中',
         device=device
     )
-    torch.save(model.state_dict(), BASE_DIR / "model.pth")
+    torch.save(model.state_dict(), BASE_DIR / "model_train_only.pth")
 
-    return train_losses, val_losses, tokens_seen
+    return train_losses, tokens_seen
 
 #=====================================================================================================#
 
@@ -305,14 +251,14 @@ if __name__ == '__main__':
     "weight_decay": 0.1     # 权重衰减（L2正则）
 }
     # 开始训练
-    train_losses, val_losses, tokens_seen = main(GPT_CONFIG_124M, OTHER_SETTINGS)
+    train_losses, tokens_seen = main(GPT_CONFIG_124M, OTHER_SETTINGS)
 
     # 训练完成后
     # 绘制结果
-    epochs_tensor = torch.linspace(
-        0, OTHER_SETTINGS["num_epochs"], len(train_losses))
-    plot_losses(epochs_tensor, tokens_seen, train_losses, val_losses)
-    plt.savefig(BASE_DIR / "loss.pdf")
+    # epochs_tensor = torch.linspace(
+    #     0, OTHER_SETTINGS["num_epochs"], len(train_losses))
+    # plot_losses(epochs_tensor, tokens_seen, train_losses)
+    # plt.savefig(BASE_DIR / "loss_train_only.pdf")
     '''
     torch.linspace(0, 总轮数, len(train_losses))：
     这是一个“等距生成器”。它在 0 到 num_epochs（比如 10 轮）之间，均匀地生成 len(train_losses) 个数字。
